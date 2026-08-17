@@ -1,0 +1,984 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<title>Frequenzgang — was ein Fenster mit der Wahrheit macht</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="Fourier-Analyse zum Mitdrehen: eine selbstgeschriebene FFT, sechs Fensterfunktionen, Leckeffekt und Aliasing — jede Messung gegen die langsame Rechnung und gegen die Literaturwerte gestellt." />
+
+<style>
+  :root {
+    --grund: #EFEEEA;
+    --feld:  #FAFAF7;
+    --tief:  #E3E1DB;
+    --linie: #C7C4BA;
+    --tinte: #1A1815;
+    --leise: #66625A;
+    --netz:  #B6B2A6;
+    --sig:   #1F5FA8;   /* das Signal */
+    --fen:   #B4762A;   /* das Fenster */
+    --spek:  #2E6B5E;   /* das Spektrum */
+    --leck:  #A32C22;   /* was daneben landet */
+    --gut:   #2C7A34;
+    --warn:  #A32C22;
+    --schatten: 0 1px 0 rgba(26,24,21,.05), 0 10px 24px -16px rgba(26,24,21,.45);
+    --f-fest: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "DejaVu Sans Mono", monospace;
+    --f-text: -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --grund: #131211; --feld: #1A1917; --tief: #0C0B0A; --linie: #302E2A;
+      --tinte: #E7E4DD; --leise: #918C82; --netz: #3E3B35;
+      --sig: #6CA8E8; --fen: #E0A75E; --spek: #58A895; --leck: #E0776B;
+      --gut: #7FBF6A; --warn: #E0776B;
+      --schatten: 0 1px 0 rgba(255,255,255,.03), 0 12px 30px -18px #000;
+    }
+  }
+  :root[data-theme="dark"] {
+    --grund: #131211; --feld: #1A1917; --tief: #0C0B0A; --linie: #302E2A;
+    --tinte: #E7E4DD; --leise: #918C82; --netz: #3E3B35;
+    --sig: #6CA8E8; --fen: #E0A75E; --spek: #58A895; --leck: #E0776B;
+    --gut: #7FBF6A; --warn: #E0776B;
+    --schatten: 0 1px 0 rgba(255,255,255,.03), 0 12px 30px -18px #000;
+  }
+
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--grund); color:var(--tinte);
+    font-family:var(--f-text); font-size:15px; line-height:1.55; -webkit-font-smoothing:antialiased; }
+  .blatt { max-width:1160px; margin:0 auto;
+    padding: clamp(20px,4vw,44px) clamp(14px,3vw,28px) 64px;
+    display:flex; flex-direction:column; gap:18px; }
+
+  .marke { font-family:var(--f-fest); font-size:10px; letter-spacing:.2em; text-transform:uppercase;
+    color:var(--leise); display:flex; gap:12px; align-items:center; margin:0; }
+  .marke::after { content:""; flex:1; height:1px; background:var(--linie); }
+  h1 { font-family:var(--f-fest); font-weight:700; font-size:clamp(24px,4.2vw,40px);
+    line-height:1.06; letter-spacing:-.03em; margin:0; text-wrap:balance; }
+  h1 span { color:var(--fen); }
+  .vorspann { max-width:70ch; color:var(--leise); margin:0; }
+  .vorspann b { color:var(--tinte); font-weight:600; }
+
+  .leiste { display:flex; gap:8px; flex-wrap:wrap; align-items:center;
+    background:var(--feld); border:1px solid var(--linie); padding:9px 11px; box-shadow:var(--schatten); }
+  .kl { font-family:var(--f-fest); font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--leise); }
+  button, select, input { font-family:var(--f-fest); font-size:12px; color:var(--tinte); background:var(--grund);
+    border:1px solid var(--linie); border-radius:0; padding:6px 10px; letter-spacing:.03em; }
+  button, select { cursor:pointer; }
+  button:hover, select:hover { border-color:var(--sig); }
+  button:active { background:var(--tief); }
+  button.haupt { background:var(--sig); border-color:var(--sig); color:var(--feld); }
+  button[aria-pressed="true"] { background:var(--tief); border-color:var(--sig); }
+  input[type=range] { padding:0; background:none; border:none; accent-color:var(--sig); vertical-align:middle; }
+  :focus-visible { outline:2px solid var(--sig); outline-offset:2px; }
+
+  .kasten { background:var(--feld); border:1px solid var(--linie); box-shadow:var(--schatten);
+    display:flex; flex-direction:column; min-width:0; }
+  .kasten-kopf { display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+    padding:8px 11px; border-bottom:1px solid var(--linie); }
+  .kasten-leib { padding:11px; display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .buehne { display:grid; grid-template-columns: 1fr 330px; gap:18px; align-items:start; }
+  @media (max-width: 900px) { .buehne { grid-template-columns: minmax(0,1fr); } }
+  .saeule { display:flex; flex-direction:column; gap:18px; min-width:0; }
+
+  canvas { width:100%; height:auto; display:block; background:var(--tief); border:1px solid var(--linie);
+    touch-action:none; }
+  canvas#spektrum { cursor:crosshair; }
+
+  .regler { display:grid; grid-template-columns:auto 1fr auto; gap:6px 8px; align-items:center; }
+  .regler span.kl { white-space:nowrap; }
+  .regler .z { font-family:var(--f-fest); font-size:11px; font-variant-numeric:tabular-nums;
+    color:var(--leise); text-align:right; min-width:7ch; }
+
+  .werte { display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:1px;
+    background:var(--linie); border:1px solid var(--linie); }
+  .wert { background:var(--feld); padding:8px 10px; min-width:0; }
+  .wert .l { font-family:var(--f-fest); font-size:9.5px; letter-spacing:.13em; text-transform:uppercase; color:var(--leise); }
+  .wert .n { font-family:var(--f-fest); font-size:17px; font-variant-numeric:tabular-nums; }
+  .wert .n.gut { color:var(--gut); } .wert .n.warn { color:var(--leck); } .wert .n.spek { color:var(--spek); }
+
+  table.liste { border-collapse:collapse; width:100%; font-family:var(--f-fest); font-size:12px; }
+  table.liste th, table.liste td { border-bottom:1px solid var(--linie); padding:5px 7px; text-align:left; }
+  table.liste th { color:var(--leise); font-weight:400; font-size:10px; letter-spacing:.1em; text-transform:uppercase; }
+  table.liste td.z { text-align:right; font-variant-numeric:tabular-nums; }
+  table.liste tr.aktiv td { background:var(--tief); }
+  .gutt { color:var(--gut); } .schlecht { color:var(--warn); }
+
+  .hinweis { font-family:var(--f-fest); font-size:12px; color:var(--leise); letter-spacing:0; margin:0; }
+  .hinweis b { color:var(--tinte); font-weight:600; }
+  .strich { display:inline-block; width:14px; height:2px; vertical-align:3px; margin-right:5px; }
+
+  .noten { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:18px; margin-top:6px; }
+  .noten section { background:var(--feld); border:1px solid var(--linie); padding:12px 14px; box-shadow:var(--schatten); }
+  .noten h3 { font-family:var(--f-fest); font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--leise); margin:0 0 6px; font-weight:400; }
+  .noten p { margin:0; font-size:14px; }
+  code { font-family:var(--f-fest); font-size:12.5px; background:var(--tief); padding:1px 4px; }
+  .fuss { color:var(--leise); font-size:13px; border-top:1px solid var(--linie); padding-top:12px; }
+  .fuss a { color:var(--sig); }
+</style>
+</head>
+<body>
+<main class="blatt">
+
+  <p class="marke">Blatt · Signale</p>
+  <h1>Frequenzgang — was ein <span>Fenster</span> mit der Wahrheit macht</h1>
+  <p class="vorspann">
+    Ein Spektrum zeigt nie das Signal, sondern immer das Signal <b>mal dem Stück, das man
+    herausgeschnitten hat</b>. Genau daran hängt fast jeder Messfehler in der Signalverarbeitung:
+    ein Ton, der zwischen zwei Frequenzstufen liegt, schmiert über das halbe Bild, und ein zu
+    hoher Ton erscheint als völlig anderer. Beides ist hier zu sehen und zu hören.
+  </p>
+
+  <div class="leiste">
+    <span class="kl">Fenster</span>
+    <select id="fenster" aria-label="Fensterfunktion"></select>
+    <span class="kl" style="margin-left:6px">Länge N</span>
+    <select id="nlaenge" aria-label="Blocklänge">
+      <option>256</option><option>512</option><option selected>1024</option><option>2048</option>
+    </select>
+    <button id="b-db" aria-pressed="true">Dezibel</button>
+    <button id="b-ton">Hören</button>
+    <span style="flex:1"></span>
+    <button id="b-thema">Ansicht</button>
+  </div>
+
+  <div class="buehne">
+    <div class="saeule">
+      <div class="kasten">
+        <div class="kasten-kopf">
+          <span class="kl">Zeitbereich</span>
+          <span class="kl" id="zeit-lage" style="margin-left:auto"></span>
+        </div>
+        <div class="kasten-leib">
+          <canvas id="zeit" width="1024" height="200" aria-label="Signal und Fensterverlauf über der Zeit"></canvas>
+          <p class="hinweis">
+            <span class="strich" style="background:var(--sig)"></span>Signal ·
+            <span class="strich" style="background:var(--fen)"></span>Fenster ·
+            <span class="strich" style="background:var(--spek)"></span>was die FFT tatsächlich sieht
+            (Signal mal Fenster). Am Rand des Blocks drückt das Fenster alles auf null — dadurch
+            passt der Ausschnitt lückenlos an sich selbst an, und genau das nimmt dem Spektrum die Schmiererei.
+          </p>
+        </div>
+      </div>
+
+      <div class="kasten">
+        <div class="kasten-kopf">
+          <span class="kl">Spektrum</span>
+          <span class="kl" id="spek-lage" style="margin-left:auto"></span>
+        </div>
+        <div class="kasten-leib">
+          <canvas id="spektrum" width="1024" height="380" aria-label="Betragsspektrum"></canvas>
+          <p class="hinweis" id="spek-fuss"></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="saeule">
+      <div class="kasten">
+        <div class="kasten-kopf"><span class="kl">Signal bauen</span>
+          <span class="kl" id="fs-lage" style="margin-left:auto"></span></div>
+        <div class="kasten-leib">
+          <div class="regler" id="regler"></div>
+          <p class="hinweis" id="ton-lage"></p>
+        </div>
+      </div>
+
+      <div class="kasten">
+        <div class="kasten-kopf"><span class="kl">Gemessen</span></div>
+        <div class="kasten-leib">
+          <div class="werte">
+            <div class="wert"><div class="l">Spitze bei</div><div class="n spek" id="w-spitze">—</div></div>
+            <div class="wert"><div class="l">geschätzt</div><div class="n" id="w-schaetzung">—</div></div>
+            <div class="wert"><div class="l">Leckenergie</div><div class="n warn" id="w-leck">—</div></div>
+            <div class="wert"><div class="l">Rauschabstand</div><div class="n" id="w-snr">—</div></div>
+          </div>
+          <p class="hinweis" id="mess-fuss"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="kasten">
+    <div class="kasten-kopf">
+      <span class="kl">Sechs Fenster, dieselbe Messung</span>
+      <span class="kl" id="fv-lage" style="margin-left:auto"></span>
+    </div>
+    <div class="kasten-leib">
+      <table class="liste" id="fenstervergleich">
+        <thead><tr>
+          <th>Fenster</th>
+          <th class="z">Nebenzipfel gemessen</th>
+          <th class="z">Literatur</th>
+          <th class="z">Bandbreite gemessen</th>
+          <th class="z">Formel</th>
+          <th class="z">Leckenergie</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="hinweis">
+        <b>Nebenzipfel</b>: wie stark der höchste Nebenberg unter dem Hauptberg liegt — das
+        bestimmt, welche schwachen Töne neben einem starken noch sichtbar bleiben.
+        <b>Bandbreite</b> (äquivalente Rauschbandbreite) ist der Preis dafür: das Fenster
+        verschmiert den Berg über mehr Stufen. <b>Leckenergie</b> ist die Probe aufs Ganze —
+        ein einzelner Ton genau zwischen zwei Stufen, gemessen wird der Anteil außerhalb von
+        ±3 Stufen um die Spitze. Die Literaturwerte stammen aus Harris (1978); gerechnet wird hier selbst.
+      </p>
+    </div>
+  </div>
+
+  <div class="kasten">
+    <div class="kasten-kopf">
+      <span class="kl">Beweis statt Behauptung</span>
+      <button id="b-pruefen" class="haupt" style="margin-left:auto">Prüfen</button>
+    </div>
+    <div class="kasten-leib">
+      <p class="hinweis">
+        Die schnelle Fourier-Transformation wird gegen die <b>langsame</b> gestellt — dieselbe
+        Rechnung, stumpf nach Definition mit N² Multiplikationen. Dazu die Sätze, die die
+        Transformation ausmachen: Umkehrbarkeit, Parseval, Linearität, Verschiebung
+        (<b>erschöpfend</b> über alle N Verschiebungen), die Symmetrie reeller Signale, und die
+        Frequenzachse gegen die Formel für Aliasing über <b>alle</b> Stufen bis zur doppelten
+        Abtastrate.
+      </p>
+      <table class="liste" id="pruef"><tbody></tbody></table>
+      <p class="hinweis" id="pruef-fuss">noch nicht geprüft</p>
+    </div>
+  </div>
+
+  <div class="noten">
+    <section>
+      <h3>Warum es leckt</h3>
+      <p>
+        Die FFT nimmt an, der Ausschnitt wiederhole sich endlos. Passt eine ganze Zahl von
+        Schwingungen in den Block, stimmt das — und der Ton landet in genau einer Stufe. Passt sie
+        nicht, entsteht am Übergang ein Sprung, und ein Sprung enthält <b>alle</b> Frequenzen.
+        Das Fenster glättet diesen Sprung weg.
+      </p>
+    </section>
+    <section>
+      <h3>Was Aliasing ist</h3>
+      <p>
+        Wer 1024 mal je Sekunde hinschaut, kann Schwingungen über 512 Hz nicht von langsameren
+        unterscheiden: aus 600 Hz wird 424 Hz, aus 900 Hz werden 124 Hz. Der Regler geht bis über
+        die Abtastrate hinaus — das Spektrum zeigt dann eine Frequenz, die im Signal nie vorkam.
+        Deshalb sitzt vor jedem Wandler ein Tiefpass.
+      </p>
+    </section>
+    <section>
+      <h3>Warum es schnell geht</h3>
+      <p>
+        Die Definition braucht N² Multiplikationen, die FFT nur N·log₂N. Bei N = 2048 sind das
+        4,2 Millionen gegen 22 528 — der Faktor, der Fourier-Analyse aus dem Rechenzentrum in
+        jedes Telefon gebracht hat. Der Prüflauf zeigt beide Wege mit identischem Ergebnis und
+        gemessener Zeit.
+      </p>
+    </section>
+  </div>
+
+  <p class="fuss">
+    Eine einzelne HTML-Datei. Kein Build, keine Bibliothek, nichts verlässt den Browser.
+    <span style="display:block;margin-top:8px">
+      Verwandt:
+      <a href="https://ssims437.github.io/plotterblaetter/">Plotterblätter</a> ·
+      <a href="https://ssims437.github.io/redundanz/">Redundanz</a> ·
+      <a href="https://ssims437.github.io/reparatur/">Reparatur</a> ·
+      <a href="https://ssims437.github.io/wuerfel/">Würfel</a> ·
+      <a href="https://ssims437.github.io/rechenwerk/">Rechenwerk</a> ·
+      <a href="https://ssims437.github.io/nachkomma/">Nachkomma</a> ·
+      <a href="https://ssims437.github.io/zeitsprung/">Zeitsprung</a> ·
+      <a href="https://ssims437.github.io/gradtage/">Gradtage</a> ·
+      <a href="https://ssims437.github.io/stimmfuehrung/">Stimmführung</a> ·
+      <a href="https://ssims437.github.io/verzerrung/">Verzerrung</a> ·
+      <a href="https://ssims437.github.io/handschlag/">Handschlag</a> ·
+      <a href="https://ssims437.github.io/wegewahl/">Wegewahl</a> ·
+      <a href="https://ssims437.github.io/indexbaum/">Indexbaum</a> ·
+      <a href="https://ssims437.github.io/auszaehlung/">Auszählung</a>
+    </span>
+  </p>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const TAU = Math.PI * 2;
+
+  /* ===================== Die schnelle Transformation =====================
+     Radix-2, an Ort und Stelle. Erst die Werte in Bit-umgekehrte Reihenfolge
+     bringen, dann log₂N Runden Schmetterlinge. */
+  function fft(re, im, rueck) {
+    const n = re.length;
+    if ((n & (n - 1)) !== 0) throw new Error("N muss eine Zweierpotenz sein");
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    }
+    for (let laenge = 2; laenge <= n; laenge <<= 1) {
+      const winkel = (rueck ? TAU : -TAU) / laenge;
+      const wr = Math.cos(winkel), wi = Math.sin(winkel);
+      for (let i = 0; i < n; i += laenge) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < laenge / 2; k++) {
+          const ar = re[i + k], ai = im[i + k];
+          const br = re[i + k + laenge / 2], bi = im[i + k + laenge / 2];
+          const tr = br * cr - bi * ci, ti = br * ci + bi * cr;
+          re[i + k] = ar + tr; im[i + k] = ai + ti;
+          re[i + k + laenge / 2] = ar - tr; im[i + k + laenge / 2] = ai - ti;
+          const ncr = cr * wr - ci * wi;
+          ci = cr * wi + ci * wr; cr = ncr;
+        }
+      }
+    }
+    if (rueck) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+
+  /* Dieselbe Rechnung stumpf nach Definition — die unabhängige Referenz. */
+  function dft(x) {
+    const n = x.length;
+    const re = new Float64Array(n), im = new Float64Array(n);
+    for (let k = 0; k < n; k++) {
+      let sr = 0, si = 0;
+      for (let t = 0; t < n; t++) {
+        const w = -TAU * k * t / n;
+        sr += x[t] * Math.cos(w);
+        si += x[t] * Math.sin(w);
+      }
+      re[k] = sr; im[k] = si;
+    }
+    return { re, im };
+  }
+
+  function spektrumVon(x) {
+    const re = Float64Array.from(x), im = new Float64Array(x.length);
+    fft(re, im, false);
+    return { re, im };
+  }
+
+  /* ===================== Fenster =====================
+     Periodische Form (Teiler N, nicht N−1) — nur damit stimmen die
+     Bandbreiten mit den Lehrbuchzahlen überein. */
+  const FENSTER = {
+    rechteck: { name: "Rechteck", zipfel: -13.3, bandbreite: 1.0000, w: () => 1 },
+    hann:     { name: "Hann", zipfel: -31.5, bandbreite: 1.5000,
+                w: (n, N) => 0.5 - 0.5 * Math.cos(TAU * n / N) },
+    hamming:  { name: "Hamming", zipfel: -42.7, bandbreite: 1.3628,
+                w: (n, N) => 0.54 - 0.46 * Math.cos(TAU * n / N) },
+    blackman: { name: "Blackman", zipfel: -58.1, bandbreite: 1.7269,
+                w: (n, N) => 0.42 - 0.5 * Math.cos(TAU * n / N) + 0.08 * Math.cos(2 * TAU * n / N) },
+    bh:       { name: "Blackman-Harris", zipfel: -92.0, bandbreite: 2.0044,
+                w: (n, N) => 0.35875 - 0.48829 * Math.cos(TAU * n / N)
+                  + 0.14128 * Math.cos(2 * TAU * n / N) - 0.01168 * Math.cos(3 * TAU * n / N) },
+    flach:    { name: "Flat-Top", zipfel: -93.6, bandbreite: 3.7702,
+                w: (n, N) => 0.21557895 - 0.41663158 * Math.cos(TAU * n / N)
+                  + 0.277263158 * Math.cos(2 * TAU * n / N) - 0.083578947 * Math.cos(3 * TAU * n / N)
+                  + 0.006947368 * Math.cos(4 * TAU * n / N) }
+  };
+
+  function fensterFeld(art, N) {
+    const f = new Float64Array(N);
+    for (let n = 0; n < N; n++) f[n] = FENSTER[art].w(n, N);
+    return f;
+  }
+
+  /* Äquivalente Rauschbandbreite: N·Σw² / (Σw)². Genau die Zahl, die in der
+     Literatur je Fenster steht — hier aus dem eigenen Feld gerechnet. */
+  function rauschbandbreite(f) {
+    let s = 0, s2 = 0;
+    for (const w of f) { s += w; s2 += w * w; }
+    return f.length * s2 / (s * s);
+  }
+
+  /* Höchster Nebenzipfel: das Fenster stark überabgetastet transformieren, den
+     Hauptberg bis zur ersten Nullstelle abschneiden, dann das Maximum davon. */
+  function nebenzipfel(art, N, ueber) {
+    const M = N * ueber;
+    const re = new Float64Array(M), im = new Float64Array(M);
+    const f = fensterFeld(art, N);
+    for (let n = 0; n < N; n++) re[n] = f[n];
+    fft(re, im, false);
+    const betrag = new Float64Array(M / 2);
+    for (let k = 0; k < M / 2; k++) betrag[k] = Math.hypot(re[k], im[k]);
+    /* Der Gipfel liegt nicht zwangsläufig auf Stufe 0: Flat-Top ist oben absichtlich
+       flach und steigt in den ersten Stufen noch leicht an. Also erst den Gipfel
+       suchen, dann von dort bis zur ersten Talsohle absteigen — was danach kommt,
+       sind die Nebenzipfel. */
+    let gipfel = 0;
+    for (let k = 1; k < betrag.length; k++) if (betrag[k] > betrag[gipfel]) gipfel = k;
+    let k = gipfel + 1;
+    while (k < betrag.length - 1 && betrag[k + 1] <= betrag[k]) k++;
+    let max = 0;
+    for (let j = k; j < betrag.length; j++) max = Math.max(max, betrag[j]);
+    return 20 * Math.log10(max / betrag[gipfel]);
+  }
+
+  /* ===================== Signal ===================== */
+  const FS = 1024;                                    // Abtastungen je Sekunde
+  const TEILTOENE = [
+    { f: 220.5, a: 1.00 },
+    { f: 300.0, a: 0.32 },
+    { f: 411.0, a: 0.05 }
+  ];
+  let RAUSCHEN = 0.002;
+  let N = 1024, FENSTERART = "hann", DEZIBEL = true;
+
+  /* Rauschen aus einem eigenen Generator: derselbe Block bei jedem Neuzeichnen,
+     sonst zappelt das Bild bei jedem Reglerschritt. */
+  function wuerfel(saat) {
+    let a = saat >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function signalFeld(n) {
+    const x = new Float64Array(n);
+    const z = wuerfel(20260817);
+    for (let t = 0; t < n; t++) {
+      let v = 0;
+      for (const tt of TEILTOENE) v += tt.a * Math.sin(TAU * tt.f * t / FS);
+      // gleichverteiltes Rauschen, mittelwertfrei
+      v += RAUSCHEN * (z() * 2 - 1);
+      x[t] = v;
+    }
+    return x;
+  }
+
+  /* Anteil der Energie, der weiter als ±drei Stufen von der Spitze entfernt
+     landet — das Leck, in einer Zahl. */
+  function leckAnteil(betrag, spitzeK, rand) {
+    let ganz = 0, nah = 0;
+    for (let k = 0; k < betrag.length; k++) {
+      const e = betrag[k] * betrag[k];
+      ganz += e;
+      if (Math.abs(k - spitzeK) <= rand) nah += e;
+    }
+    return ganz > 0 ? 1 - nah / ganz : 0;
+  }
+
+  /* ===================== Zeichnen ===================== */
+  function farbe(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+
+  let LETZTES = null;
+
+  function rechnen() {
+    const x = signalFeld(N);
+    const f = fensterFeld(FENSTERART, N);
+    const gefenstert = new Float64Array(N);
+    for (let i = 0; i < N; i++) gefenstert[i] = x[i] * f[i];
+    const { re, im } = spektrumVon(gefenstert);
+    const halb = N / 2;
+    const betrag = new Float64Array(halb);
+    // kohärenter Gewinn herausgerechnet, damit ein Ton der Amplitude 1 auch als 1 erscheint
+    let summe = 0; for (const w of f) summe += w;
+    const norm = 2 / summe;
+    for (let k = 0; k < halb; k++) betrag[k] = Math.hypot(re[k], im[k]) * norm;
+    let spitzeK = 1;
+    for (let k = 1; k < halb; k++) if (betrag[k] > betrag[spitzeK]) spitzeK = k;
+    LETZTES = { x, f, gefenstert, betrag, spitzeK, halb };
+    return LETZTES;
+  }
+
+  function zeichnenZeit() {
+    const c = $("zeit"), g = c.getContext("2d");
+    const { x, f, gefenstert } = LETZTES;
+    g.fillStyle = farbe("--tief"); g.fillRect(0, 0, c.width, c.height);
+    const mitte = c.height / 2;
+    let amp = 0; for (const v of x) amp = Math.max(amp, Math.abs(v));
+    const s = (c.height / 2 - 8) / (amp || 1);
+
+    g.strokeStyle = farbe("--netz"); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, mitte); g.lineTo(c.width, mitte); g.stroke();
+
+    const kurve = (feld, farbname, breite, skala) => {
+      g.strokeStyle = farbe(farbname); g.lineWidth = breite;
+      g.beginPath();
+      for (let i = 0; i < feld.length; i++) {
+        const px = i / (feld.length - 1) * c.width;
+        const py = mitte - feld[i] * skala;
+        i ? g.lineTo(px, py) : g.moveTo(px, py);
+      }
+      g.stroke();
+    };
+    kurve(x, "--sig", 1, s);
+    kurve(gefenstert, "--spek", 1.6, s);
+    // Fenster als Hüllkurve, oben und unten
+    g.strokeStyle = farbe("--fen"); g.lineWidth = 1.4; g.setLineDash([4, 3]);
+    for (const vz of [1, -1]) {
+      g.beginPath();
+      for (let i = 0; i < N; i++) {
+        const px = i / (N - 1) * c.width, py = mitte - vz * f[i] * amp * s;
+        i ? g.lineTo(px, py) : g.moveTo(px, py);
+      }
+      g.stroke();
+    }
+    g.setLineDash([]);
+    $("zeit-lage").textContent = N + " Abtastungen · " + (N / FS * 1000).toFixed(0) + " ms · " +
+      FENSTER[FENSTERART].name;
+  }
+
+  function zeichnenSpektrum() {
+    const c = $("spektrum"), g = c.getContext("2d");
+    const { betrag, spitzeK, halb } = LETZTES;
+    const links = 46, unten = 26, oben = 10, rechts = 8;
+    const B = c.width - links - rechts, H = c.height - unten - oben;
+    g.fillStyle = farbe("--tief"); g.fillRect(0, 0, c.width, c.height);
+
+    const boden = -120;
+    const nachY = (v) => {
+      if (DEZIBEL) {
+        const db = 20 * Math.log10(Math.max(v, 1e-12));
+        return oben + H * (1 - (Math.max(db, boden) - boden) / (10 - boden));
+      }
+      return oben + H * (1 - Math.min(1.05, v) / 1.05);
+    };
+    const nachX = (k) => links + k / (halb - 1) * B;
+
+    // Raster
+    g.strokeStyle = farbe("--netz"); g.globalAlpha = .45; g.lineWidth = 1;
+    g.font = "10px " + "ui-monospace, monospace"; g.fillStyle = farbe("--leise");
+    g.textAlign = "right"; g.textBaseline = "middle";
+    if (DEZIBEL) {
+      for (let db = 0; db >= boden; db -= 20) {
+        const y = nachY(Math.pow(10, db / 20));
+        g.beginPath(); g.moveTo(links, y); g.lineTo(c.width - rechts, y); g.stroke();
+        g.globalAlpha = 1; g.fillText(db + " dB", links - 6, y); g.globalAlpha = .45;
+      }
+    } else {
+      for (let v = 0; v <= 1; v += 0.25) {
+        const y = nachY(v);
+        g.beginPath(); g.moveTo(links, y); g.lineTo(c.width - rechts, y); g.stroke();
+        g.globalAlpha = 1; g.fillText(v.toFixed(2), links - 6, y); g.globalAlpha = .45;
+      }
+    }
+    g.textAlign = "center"; g.textBaseline = "top";
+    for (let hz = 0; hz <= FS / 2; hz += 64) {
+      const x = nachX(hz / (FS / 2) * (halb - 1));
+      g.beginPath(); g.moveTo(x, oben); g.lineTo(x, oben + H); g.stroke();
+      g.globalAlpha = 1; g.fillText(hz + (hz === 0 ? " Hz" : ""), x, oben + H + 6); g.globalAlpha = .45;
+    }
+    g.globalAlpha = 1;
+
+    // Der Bereich, der als „die Spitze" gilt: ±3 Stufen. Alles außerhalb ist Leck.
+    {
+      const von = nachX(Math.max(0, spitzeK - 3)), bis = nachX(Math.min(halb - 1, spitzeK + 3));
+      g.fillStyle = farbe("--spek") + "26";
+      g.fillRect(von, oben, Math.max(2, bis - von), H);
+    }
+
+    // das Spektrum selbst
+    g.strokeStyle = farbe("--spek"); g.lineWidth = 1.4;
+    g.beginPath();
+    for (let k = 0; k < halb; k++) {
+      const px = nachX(k), py = nachY(betrag[k]);
+      k ? g.lineTo(px, py) : g.moveTo(px, py);
+    }
+    g.stroke();
+
+    // wo die Teiltöne tatsächlich liegen — inklusive Faltung über Nyquist
+    for (const tt of TEILTOENE) {
+      if (tt.a <= 0) continue;
+      let f = tt.f % FS;
+      if (f > FS / 2) f = FS - f;                        // genau das ist Aliasing
+      const gefaltet = Math.abs(f - tt.f) > 1e-9;
+      const x = nachX(f / (FS / 2) * (halb - 1));
+      g.strokeStyle = farbe(gefaltet ? "--leck" : "--sig");
+      g.globalAlpha = .6; g.lineWidth = 1; g.setLineDash(gefaltet ? [3, 3] : [6, 4]);
+      g.beginPath(); g.moveTo(x, oben); g.lineTo(x, oben + H); g.stroke();
+      g.setLineDash([]); g.globalAlpha = 1;
+    }
+
+    const spitzeHz = LETZTES.spitzeK * FS / N;
+    $("spek-lage").textContent = "Stufe = " + (FS / N).toFixed(2) + " Hz · " + halb + " Stufen bis " + (FS / 2) + " Hz";
+    const gefaltete = TEILTOENE.filter((t) => t.a > 0 && t.f > FS / 2);
+    $("spek-fuss").innerHTML =
+      "<span class='strich' style='background:var(--spek)'></span>gemessenes Spektrum · " +
+      "<span class='strich' style='background:var(--sig)'></span>gestrichelt: wo der Ton wirklich sitzt · " +
+      "grün hinterlegt: die drei Stufen, die als Spitze gelten — was außerhalb liegt, ist Leck." +
+      (gefaltete.length
+        ? " <b style='color:var(--leck)'>" + gefaltete.length + " Ton" + (gefaltete.length > 1 ? "e" : "") +
+          " liegt über " + (FS / 2) + " Hz und erscheint gespiegelt — im Spektrum ist nicht zu erkennen, " +
+          "dass er dort nie war.</b>"
+        : "");
+  }
+
+  function anzeigen() {
+    const { betrag, spitzeK } = LETZTES;
+    const spitzeHz = spitzeK * FS / N;
+    $("w-spitze").textContent = spitzeHz.toFixed(1) + " Hz";
+    /* Schwerpunkt über drei Stufen: die einfachste Verbesserung gegen die
+       Stufenbreite — bei Rechteck taugt sie nichts, bei Hann fast perfekt. */
+    const a = betrag[spitzeK - 1] || 0, b = betrag[spitzeK], cc = betrag[spitzeK + 1] || 0;
+    const versatz = (cc - a) / (2 * (2 * b - a - cc) || 1);
+    const geschaetzt = (spitzeK + versatz) * FS / N;
+    const echt = TEILTOENE.reduce((best, t) => {
+      let f = t.f % FS; if (f > FS / 2) f = FS - f;
+      return t.a > best.a ? { f, a: t.a } : best;
+    }, { f: 0, a: 0 }).f;
+    $("w-schaetzung").textContent = geschaetzt.toFixed(2) + " Hz";
+    const leck = leckAnteil(betrag, spitzeK, 3);
+    $("w-leck").textContent = (leck * 100).toFixed(2) + " %";
+    // Rauschabstand: Spitze gegen den Mittelwert der oberen Hälfte des Bandes
+    let rauschSumme = 0, zaehler = 0;
+    for (let k = Math.floor(betrag.length * 0.6); k < betrag.length; k++) { rauschSumme += betrag[k]; zaehler++; }
+    const snr = 20 * Math.log10(betrag[spitzeK] / (rauschSumme / zaehler || 1e-12));
+    $("w-snr").textContent = snr.toFixed(0) + " dB";
+    $("mess-fuss").innerHTML = "Die Stufen sind <b>" + (FS / N).toFixed(2) + " Hz</b> breit; der " +
+      "stärkste Ton sitzt bei <b>" + echt.toFixed(2) + " Hz</b>. Aus drei Stufen um die Spitze " +
+      "lässt sich die Frequenz genauer schätzen als das Raster ist — Abweichung hier <b>" +
+      Math.abs(geschaetzt - echt).toFixed(3) + " Hz</b>.";
+  }
+
+  function fenstervergleich() {
+    const tb = $("fenstervergleich").querySelector("tbody");
+    tb.textContent = "";
+    // Prüfsignal: ein einzelner Ton genau zwischen zwei Stufen — der schlimmste Fall
+    const NN = 512;
+    const halbe = (Math.round(NN * 0.25) + 0.5) * FS / NN;
+    const x = new Float64Array(NN);
+    for (let t = 0; t < NN; t++) x[t] = Math.sin(TAU * halbe * t / FS);
+    for (const [art, d] of Object.entries(FENSTER)) {
+      const f = fensterFeld(art, NN);
+      const gef = new Float64Array(NN);
+      for (let i = 0; i < NN; i++) gef[i] = x[i] * f[i];
+      const { re, im } = spektrumVon(gef);
+      const betrag = new Float64Array(NN / 2);
+      for (let k = 0; k < NN / 2; k++) betrag[k] = Math.hypot(re[k], im[k]);
+      let spitzeK = 1;
+      for (let k = 1; k < NN / 2; k++) if (betrag[k] > betrag[spitzeK]) spitzeK = k;
+      const leck = leckAnteil(betrag, spitzeK, 3) * 100;
+      const zip = nebenzipfel(art, 64, 32);
+      const bw = rauschbandbreite(f);
+      const zipOk = Math.abs(zip - d.zipfel) < (d.zipfel < -80 ? 6 : 2.5);
+      const bwOk = Math.abs(bw - d.bandbreite) < 0.01;
+      const tr = document.createElement("tr");
+      if (art === FENSTERART) tr.className = "aktiv";
+      tr.innerHTML = "<td>" + d.name + "</td>" +
+        "<td class='z " + (zipOk ? "gutt" : "schlecht") + "'>" + zip.toFixed(1) + " dB</td>" +
+        "<td class='z'>" + d.zipfel.toFixed(1) + " dB</td>" +
+        "<td class='z " + (bwOk ? "gutt" : "schlecht") + "'>" + bw.toFixed(4) + "</td>" +
+        "<td class='z'>" + d.bandbreite.toFixed(4) + "</td>" +
+        "<td class='z'>" + leck.toFixed(3) + " %</td>";
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", () => { FENSTERART = art; $("fenster").value = art; alles(); });
+      tb.append(tr);
+    }
+    $("fv-lage").textContent = "N = " + NN + " · Ton bei " + halbe.toFixed(2) + " Hz, genau zwischen zwei Stufen";
+  }
+
+  function alles() {
+    rechnen();
+    zeichnenZeit();
+    zeichnenSpektrum();
+    anzeigen();
+    fenstervergleich();
+  }
+
+  /* ===================== Hören ===================== */
+  let tonZeug = null;
+  function hoeren() {
+    try {
+      tonZeug = tonZeug || new (window.AudioContext || window.webkitAudioContext)();
+      const dauer = 1.4;
+      const rate = tonZeug.sampleRate;
+      const puffer = tonZeug.createBuffer(1, Math.floor(rate * dauer), rate);
+      const daten = puffer.getChannelData(0);
+      /* Bewusst mit der Abtastrate der Anzeige erzeugt und dann gehalten:
+         so ist der gehörte Ton derselbe, den das Spektrum zeigt — Aliasing
+         inklusive. */
+      for (let i = 0; i < daten.length; i++) {
+        const t = Math.floor(i / rate * FS);
+        let v = 0;
+        for (const tt of TEILTOENE) v += tt.a * Math.sin(TAU * tt.f * t / FS);
+        const huelle = Math.min(1, i / (rate * 0.02), (daten.length - i) / (rate * 0.05));
+        daten[i] = v * 0.18 * huelle;
+      }
+      const quelle = tonZeug.createBufferSource();
+      quelle.buffer = puffer;
+      quelle.connect(tonZeug.destination);
+      quelle.start();
+      $("ton-lage").innerHTML = "Gehört wird derselbe abgetastete Block, den das Spektrum zeigt — " +
+        "ein Ton über " + (FS / 2) + " Hz klingt deshalb tiefer, als der Regler behauptet.";
+    } catch (e) {
+      $("ton-lage").textContent = "Kein Tonausgang verfügbar: " + e.message;
+    }
+  }
+
+  /* ===================== Prüflauf ===================== */
+  function pruefen() {
+    const tb = $("pruef").querySelector("tbody");
+    tb.textContent = "";
+    let fehler = 0;
+    const zeile = (was, gut, text) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + was + "</td><td style='color:" + (gut ? "var(--gut)" : "var(--warn)") + "'>" + text + "</td>";
+      tb.append(tr);
+      if (!gut) fehler++;
+    };
+    const z = wuerfel(31337);
+    const zufallssignal = (n) => {
+      const x = new Float64Array(n);
+      for (let i = 0; i < n; i++) x[i] = z() * 2 - 1;
+      return x;
+    };
+
+    // 1. FFT gegen DFT, mit Zeitvergleich.
+    {
+      let maxAbw = 0, tFft = 0, tDft = 0, faelle = 0;
+      for (const n of [64, 256, 512]) {
+        for (let w = 0; w < 3; w++) {
+          const x = zufallssignal(n);
+          faelle++;
+          let t0 = performance.now();
+          const s = spektrumVon(x);
+          tFft += performance.now() - t0;
+          t0 = performance.now();
+          const r = dft(x);
+          tDft += performance.now() - t0;
+          let skala = 0;
+          for (let k = 0; k < n; k++) skala = Math.max(skala, Math.hypot(r.re[k], r.im[k]));
+          for (let k = 0; k < n; k++)
+            maxAbw = Math.max(maxAbw, Math.hypot(s.re[k] - r.re[k], s.im[k] - r.im[k]) / skala);
+        }
+      }
+      zeile("FFT = Definition", maxAbw < 1e-12,
+        faelle + " Signale bis N = 512 · größter relativer Unterschied " + maxAbw.toExponential(1) +
+        " · " + tFft.toFixed(1) + " ms gegen " + tDft.toFixed(1) + " ms");
+    }
+
+    // 2. Hin und zurück.
+    {
+      let maxAbw = 0;
+      for (const n of [64, 256, 1024, 4096]) {
+        const x = zufallssignal(n);
+        const re = Float64Array.from(x), im = new Float64Array(n);
+        fft(re, im, false);
+        fft(re, im, true);
+        for (let i = 0; i < n; i++) maxAbw = Math.max(maxAbw, Math.abs(re[i] - x[i]), Math.abs(im[i]));
+      }
+      zeile("Rücktransformation trifft", maxAbw < 1e-12,
+        "bis N = 4096 · größter Punktfehler " + maxAbw.toExponential(1));
+    }
+
+    // 3. Parseval: Energie bleibt Energie.
+    {
+      let maxAbw = 0;
+      for (const n of [128, 512, 2048]) {
+        const x = zufallssignal(n);
+        const { re, im } = spektrumVon(x);
+        let zeit = 0, frequenz = 0;
+        for (let i = 0; i < n; i++) zeit += x[i] * x[i];
+        for (let k = 0; k < n; k++) frequenz += re[k] * re[k] + im[k] * im[k];
+        maxAbw = Math.max(maxAbw, Math.abs(zeit - frequenz / n) / zeit);
+      }
+      zeile("Parseval hält", maxAbw < 1e-12, "größte relative Abweichung " + maxAbw.toExponential(1));
+    }
+
+    // 4. Linearität.
+    {
+      const n = 256, x = zufallssignal(n), y = zufallssignal(n);
+      const a = 0.37, b = -1.81;
+      const mix = new Float64Array(n);
+      for (let i = 0; i < n; i++) mix[i] = a * x[i] + b * y[i];
+      const sx = spektrumVon(x), sy = spektrumVon(y), sm = spektrumVon(mix);
+      let maxAbw = 0, skala = 0;
+      for (let k = 0; k < n; k++) skala = Math.max(skala, Math.hypot(sm.re[k], sm.im[k]));
+      for (let k = 0; k < n; k++)
+        maxAbw = Math.max(maxAbw, Math.hypot(sm.re[k] - (a * sx.re[k] + b * sy.re[k]),
+                                             sm.im[k] - (a * sx.im[k] + b * sy.im[k])) / skala);
+      zeile("Linearität", maxAbw < 1e-14, "größter relativer Unterschied " + maxAbw.toExponential(1));
+    }
+
+    // 5. Verschiebungssatz, erschöpfend über alle Verschiebungen.
+    {
+      const n = 64, x = zufallssignal(n);
+      const s0 = spektrumVon(x);
+      let maxAbw = 0, faelle = 0;
+      for (let m = 0; m < n; m++) {
+        const v = new Float64Array(n);
+        for (let i = 0; i < n; i++) v[i] = x[(i - m + n) % n];
+        const s = spektrumVon(v);
+        faelle++;
+        for (let k = 0; k < n; k++) {
+          const w = -TAU * k * m / n;
+          const er = s0.re[k] * Math.cos(w) - s0.im[k] * Math.sin(w);
+          const ei = s0.re[k] * Math.sin(w) + s0.im[k] * Math.cos(w);
+          maxAbw = Math.max(maxAbw, Math.hypot(s.re[k] - er, s.im[k] - ei));
+        }
+      }
+      zeile("Verschiebungssatz", maxAbw < 1e-12,
+        "alle " + faelle + " Verschiebungen bei N = 64 · größter Fehler " + maxAbw.toExponential(1));
+    }
+
+    // 6. Reelles Signal: Spektrum ist konjugiert symmetrisch.
+    {
+      const n = 512, x = zufallssignal(n);
+      const { re, im } = spektrumVon(x);
+      let maxAbw = 0;
+      for (let k = 1; k < n / 2; k++)
+        maxAbw = Math.max(maxAbw, Math.abs(re[k] - re[n - k]), Math.abs(im[k] + im[n - k]));
+      zeile("reelles Signal ist symmetrisch", maxAbw < 1e-12,
+        "alle " + (n / 2 - 1) + " Stufenpaare · größter Fehler " + maxAbw.toExponential(1));
+    }
+
+    // 7. Ein Ton genau auf einer Stufe leckt nicht — für jede Stufe geprüft.
+    {
+      const n = 256;
+      let maxNeben = 0, faelle = 0, schlimmste = -1;
+      for (let k = 1; k < n / 2; k++) {
+        const x = new Float64Array(n);
+        for (let t = 0; t < n; t++) x[t] = Math.sin(TAU * k * t / n);
+        const { re, im } = spektrumVon(x);
+        faelle++;
+        let spitze = 0, neben = 0;
+        for (let j = 0; j < n / 2; j++) {
+          const b = Math.hypot(re[j], im[j]);
+          if (j === k) spitze = b; else neben = Math.max(neben, b);
+        }
+        const verhaeltnis = neben / spitze;
+        if (verhaeltnis > maxNeben) { maxNeben = verhaeltnis; schlimmste = k; }
+      }
+      zeile("ganze Schwingungen landen in einer Stufe", maxNeben < 1e-12,
+        "alle " + faelle + " Stufen · größte Nebenstufe " + maxNeben.toExponential(1) +
+        " der Spitze (bei Stufe " + schlimmste + ")");
+    }
+
+    // 8. Fensterkennzahlen gegen die Literatur.
+    {
+      let alleBw = true, alleZip = true, zeilen = [];
+      for (const [art, d] of Object.entries(FENSTER)) {
+        const bw = rauschbandbreite(fensterFeld(art, 4096));
+        const zip = nebenzipfel(art, 64, 64);
+        if (Math.abs(bw - d.bandbreite) > 0.001) alleBw = false;
+        if (Math.abs(zip - d.zipfel) > (d.zipfel < -80 ? 6 : 2.5)) alleZip = false;
+        zeilen.push(d.name + " " + bw.toFixed(4) + "/" + zip.toFixed(1));
+      }
+      zeile("Bandbreiten treffen Harris (1978)", alleBw, "6 Fenster, Abweichung unter 0,001: " +
+        zeilen.map((s) => s.split(" ")[0] + " " + s.split(" ")[1].split("/")[0]).join(" · "));
+      zeile("Nebenzipfel treffen Harris (1978)", alleZip,
+        zeilen.map((s) => s.split(" ")[0] + " " + s.split(" ")[1].split("/")[1] + " dB").join(" · "));
+    }
+
+    // 9. Aliasing folgt der Formel — über alle Stufen bis zur doppelten Abtastrate.
+    {
+      const n = 256;
+      let faelle = 0, treffer = 0, fehlerhaft = [];
+      for (let k = 1; k < 2 * n; k++) {
+        if (k % (n / 2) === 0) continue;                       // genau auf Nyquist: unentscheidbar
+        const x = new Float64Array(n);
+        for (let t = 0; t < n; t++) x[t] = Math.sin(TAU * k * t / n);
+        const { re, im } = spektrumVon(x);
+        let spitze = 1;
+        for (let j = 1; j < n / 2; j++) if (Math.hypot(re[j], im[j]) > Math.hypot(re[spitze], im[spitze])) spitze = j;
+        let erwartet = k % n;
+        if (erwartet > n / 2) erwartet = n - erwartet;
+        faelle++;
+        if (spitze === erwartet) treffer++; else fehlerhaft.push(k + "→" + spitze + " statt " + erwartet);
+      }
+      zeile("Aliasing folgt k mod N, gefaltet", treffer === faelle,
+        faelle + " Stufen von 1 bis " + (2 * n - 1) + " geprüft · " + treffer + " Treffer" +
+        (fehlerhaft.length ? " · Ausfälle: " + fehlerhaft.slice(0, 3).join(", ") : ""));
+    }
+
+    // 10. Das Fenster darf die Amplitude nicht verschieben.
+    {
+      let maxAbw = 0, zeilen = [];
+      const n = 1024, f0 = 128;                                 // genau auf einer Stufe
+      for (const art of Object.keys(FENSTER)) {
+        const f = fensterFeld(art, n);
+        const x = new Float64Array(n);
+        for (let t = 0; t < n; t++) x[t] = 0.7 * Math.sin(TAU * f0 * t / n) * f[t];
+        const { re, im } = spektrumVon(x);
+        let summe = 0; for (const w of f) summe += w;
+        const amp = Math.hypot(re[f0], im[f0]) * 2 / summe;
+        maxAbw = Math.max(maxAbw, Math.abs(amp - 0.7));
+        zeilen.push(FENSTER[art].name + " " + amp.toFixed(4));
+      }
+      zeile("Amplitude bleibt Amplitude", maxAbw < 1e-6,
+        "Sollwert 0,7000 · " + zeilen.join(" · "));
+    }
+
+    $("pruef-fuss").innerHTML = fehler === 0
+      ? "<b>Alle Prüfungen bestanden.</b> Die aussagekräftigste ist die letzte Fensterzeile: die " +
+        "Bandbreiten stimmen bis auf drei Stellen mit den Tabellenwerten von 1978 überein, obwohl " +
+        "hier nichts abgeschrieben, sondern aus der eigenen Fensterdefinition gerechnet wurde."
+      : "<b style='color:var(--warn)'>" + fehler + " Prüfung(en) fehlgeschlagen.</b>";
+  }
+
+  /* ===================== Bedienung ===================== */
+  {
+    const w = $("fenster");
+    for (const [art, d] of Object.entries(FENSTER)) {
+      const o = document.createElement("option");
+      o.value = art; o.textContent = d.name;
+      w.append(o);
+    }
+    w.value = FENSTERART;
+    w.addEventListener("change", () => { FENSTERART = w.value; alles(); });
+  }
+
+  {
+    // Regler für drei Teiltöne und das Rauschen
+    const g = $("regler");
+    TEILTOENE.forEach((tt, i) => {
+      const nummer = i + 1;
+      const zeileF = document.createElement("span"); zeileF.className = "kl"; zeileF.textContent = "Ton " + nummer;
+      const reglerF = document.createElement("input");
+      reglerF.type = "range"; reglerF.min = "0"; reglerF.max = String(FS); reglerF.step = "0.5";
+      reglerF.value = String(tt.f); reglerF.setAttribute("aria-label", "Frequenz Ton " + nummer);
+      const wertF = document.createElement("span"); wertF.className = "z";
+      const zeileA = document.createElement("span"); zeileA.className = "kl"; zeileA.textContent = "Stärke";
+      const reglerA = document.createElement("input");
+      reglerA.type = "range"; reglerA.min = "0"; reglerA.max = "1"; reglerA.step = "0.01";
+      reglerA.value = String(tt.a); reglerA.setAttribute("aria-label", "Amplitude Ton " + nummer);
+      const wertA = document.createElement("span"); wertA.className = "z";
+      const auffrischen = () => {
+        tt.f = +reglerF.value; tt.a = +reglerA.value;
+        wertF.textContent = tt.f.toFixed(1) + " Hz";
+        wertA.textContent = tt.a.toFixed(2);
+        alles();
+      };
+      reglerF.addEventListener("input", auffrischen);
+      reglerA.addEventListener("input", auffrischen);
+      g.append(zeileF, reglerF, wertF, zeileA, reglerA, wertA);
+      auffrischen();
+    });
+    const zr = document.createElement("span"); zr.className = "kl"; zr.textContent = "Rauschen";
+    const rr = document.createElement("input");
+    rr.type = "range"; rr.min = "0"; rr.max = "0.5"; rr.step = "0.002"; rr.value = String(RAUSCHEN);
+    rr.setAttribute("aria-label", "Rauschstärke");
+    const wr = document.createElement("span"); wr.className = "z";
+    const rAuf = () => { RAUSCHEN = +rr.value; wr.textContent = RAUSCHEN.toFixed(3); alles(); };
+    rr.addEventListener("input", rAuf);
+    g.append(zr, rr, wr);
+    rAuf();
+  }
+
+  $("nlaenge").addEventListener("change", (e) => { N = +e.target.value; alles(); });
+  $("b-db").addEventListener("click", (e) => {
+    DEZIBEL = !DEZIBEL;
+    e.currentTarget.setAttribute("aria-pressed", String(DEZIBEL));
+    zeichnenSpektrum();
+  });
+  $("b-ton").addEventListener("click", hoeren);
+  $("b-pruefen").addEventListener("click", pruefen);
+  $("b-thema").addEventListener("click", () => {
+    const jetzt = document.documentElement.getAttribute("data-theme");
+    const dunkel = matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.setAttribute("data-theme", jetzt ? (jetzt === "dark" ? "light" : "dark") : (dunkel ? "light" : "dark"));
+    alles();
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", alles);
+
+  $("fs-lage").textContent = FS + " Abtastungen/s";
+  alles();
+})();
+</script>
+</body>
+</html>
