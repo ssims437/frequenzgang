@@ -102,7 +102,7 @@ Canvas 2D, `Float64Array`, `AudioContext` für den Ton, hell und dunkel.
 
 ## Die ganze Sammlung
 
-Fünfzehn Blätter nach Feld geordnet, jedes mit eigenem Repo:
+Alle Blätter nach Feld geordnet, jedes mit eigenem Repo:
 **[ssims437.github.io](https://ssims437.github.io/)**
 
 ## Lizenz
